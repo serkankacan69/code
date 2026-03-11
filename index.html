@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Albion Tracker - Quota Fix</title>
+</head>
+<body>
+  <h1>Albion Tracker</h1>
+  <p>localStorage kota koruması tek dosya içinde uygulanmıştır.</p>
+
+  <script>
+    // Uygulama storage keyleri
+    const SK = {
+      items: 'albion_items_v2',
+      market: 'albion_market_v2',
+      journal: 'albion_journal_v2',
+      queue: 'albion_queue_v2'
+    };
+
+    // Uygulama state verileri
+    let items = JSON.parse(localStorage.getItem(SK.items) || '[]');
+    let mkt = JSON.parse(localStorage.getItem(SK.market) || '{}');
+    let journal = JSON.parse(localStorage.getItem(SK.journal) || '[]');
+    let queue = JSON.parse(localStorage.getItem(SK.queue) || '[]');
+
+    function isQuotaExceeded(err) {
+      return !!err && (
+        err.name === 'QuotaExceededError' ||
+        err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+        err.code === 22 ||
+        err.code === 1014
+      );
+    }
+
+    function stripLargeDataUrl(value) {
+      if (typeof value !== 'string') return value;
+      if (!value.startsWith('data:image/')) return value;
+      // Yaklaşık 100KB üstü base64 görselleri depolama fallback'inde temizle.
+      return value.length > 100_000 ? '' : value;
+    }
+
+    function compactAnyValue(value) {
+      if (Array.isArray(value)) {
+        return value.map(compactAnyValue);
+      }
+
+      if (value && typeof value === 'object') {
+        const out = {};
+        Object.keys(value).forEach((k) => {
+          out[k] = compactAnyValue(value[k]);
+        });
+        return out;
+      }
+
+      return stripLargeDataUrl(value);
+    }
+
+    function compactItemForStorage(item) {
+      const compact = { ...item };
+      compact.image = stripLargeDataUrl(compact.image);
+
+      if (compact.source && typeof compact.source === 'object') {
+        compact.source = { ...compact.source };
+        compact.source.mobImage = stripLargeDataUrl(compact.source.mobImage);
+        compact.source.mobLocImage = stripLargeDataUrl(compact.source.mobLocImage);
+        compact.source.gatherImage = stripLargeDataUrl(compact.source.gatherImage);
+        compact.source.gatherLocImage = stripLargeDataUrl(compact.source.gatherLocImage);
+        compact.source.dropImage = stripLargeDataUrl(compact.source.dropImage);
+      }
+
+      if (Array.isArray(compact.materials)) {
+        compact.materials = compact.materials.map((m) => compactAnyValue(m));
+      }
+
+      return compact;
+    }
+
+    function saveJsonWithQuotaProtection(key, data, fallbackBuilder) {
+      try {
+        localStorage.setItem(key, JSON.stringify(data));
+        return true;
+      } catch (err) {
+        if (!isQuotaExceeded(err)) throw err;
+
+        const fallbackData =
+          typeof fallbackBuilder === 'function' ? fallbackBuilder(data) : data;
+
+        try {
+          localStorage.setItem(key, JSON.stringify(fallbackData));
+          // Bellekteki veriyle diskteki veriyi tutarlı tut.
+          if (key === SK.items) items = fallbackData;
+          if (key === SK.market) mkt = fallbackData;
+          if (key === SK.journal) journal = fallbackData;
+          if (key === SK.queue) queue = fallbackData;
+
+          alert('Depolama kotası dolduğu için büyük görseller kayıttan çıkarıldı.');
+          return true;
+        } catch (fallbackErr) {
+          if (isQuotaExceeded(fallbackErr)) {
+            alert('Depolama kotası dolu. Lütfen dışa aktarım alıp eski verileri temizleyin.');
+            return false;
+          }
+          throw fallbackErr;
+        }
+      }
+    }
+
+    // ✅ Orijinal fonksiyon isimlerini koruyan drop-in çözüm
+    function save() {
+      return saveJsonWithQuotaProtection(SK.items, items, (arr) =>
+        arr.map(compactItemForStorage)
+      );
+    }
+
+    function saveMkt() {
+      return saveJsonWithQuotaProtection(SK.market, mkt, (data) => compactAnyValue(data));
+    }
+
+    function saveJnl() {
+      return saveJsonWithQuotaProtection(SK.journal, journal, (data) => compactAnyValue(data));
+    }
+
+    function saveQ() {
+      return saveJsonWithQuotaProtection(SK.queue, queue, (data) => compactAnyValue(data));
+    }
+
+    // Basit test butonu gibi kullanılabilir:
+    // save(); saveMkt(); saveJnl(); saveQ();
+  </script>
+</body>
+</html>
